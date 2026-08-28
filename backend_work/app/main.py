@@ -34,7 +34,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from starlette.background import BackgroundTask
 
-from . import extractor
+from . import extractor, llm_extractor
 from .excel_writer import generar_excel
 from .models import (
     DatosAseguradoOut,
@@ -64,7 +64,11 @@ app.add_middleware(
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "template_found": Path(TEMPLATE_PATH).exists()}
+    return {
+        "status": "ok",
+        "template_found": Path(TEMPLATE_PATH).exists(),
+        "extraccion_ia": llm_extractor.LLM_AVAILABLE,
+    }
 
 
 def _elegir_valor_comun(valores: list[str | None]) -> str | None:
@@ -101,7 +105,19 @@ async def extraer(files: list[UploadFile] = File(...)):
                 continue
             tmp_path = Path(tmpdir) / f.filename
             tmp_path.write_bytes(contenido)
-            resultados.append(extractor.procesar_documento(str(tmp_path), f.filename))
+            if llm_extractor.LLM_AVAILABLE:
+                resultado = llm_extractor.procesar_documento(str(tmp_path), f.filename)
+            else:
+                # Sin GEMINI_API_KEY configurada: respaldo por patrones de
+                # texto fijos, afinados para el formato de Federación
+                # Patronal — puede fallar con pólizas de otras aseguradoras.
+                resultado = extractor.procesar_documento(str(tmp_path), f.filename)
+                resultado.advertencias.append(
+                    f"{f.filename}: se usó el extractor por patrones fijos (no hay GEMINI_API_KEY "
+                    "configurada en el servidor) — afinado para Federación Patronal, puede no funcionar "
+                    "bien con otras aseguradoras."
+                )
+            resultados.append(resultado)
         # tmpdir (y todos los archivos dentro) se borra acá, al salir del `with`.
 
     if not resultados:
